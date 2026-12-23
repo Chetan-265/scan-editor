@@ -65,11 +65,15 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
   #pop,#ipop,#opop{left:4px!important;right:4px;max-width:none}
 }
 @media(pointer:coarse){button,select,input[type=text],.btn{min-height:44px}.pt>*{height:44px}}
+#cl .cl-col{display:flex;flex-direction:column;gap:10px;min-width:min(80vw,380px)}
+#cl label{display:flex;gap:8px;align-items:center}#cl small{color:var(--mut)}
+#clbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 12px;background:var(--card);border:1px solid var(--bd);border-radius:var(--r);box-shadow:var(--sh)}
+#clbar[hidden]{display:none}#clbar label{display:flex;gap:6px;align-items:center;color:var(--mut);font-size:.9rem}
 </style></head><body><main>
 <header>
 <div class="brand"><span class="logo" aria-hidden="true">SE</span><h1>Scan Editor<small>Free and private. Everything stays in your browser.</small></h1></div>
 <div class="row"><label class="btn" for="file">Open file</label><input type="file" id="file" accept="application/pdf,image/*" hidden>
-<button id="ocr">Run OCR</button><button class="p" id="save">Save PDF</button></div>
+<button id="ocr">Run OCR</button><button id="clean" title="Remove handwriting and make a clean copy">✨ Clean copy</button><button class="p" id="save">Save PDF</button></div>
 </header>
 <div id="tools" role="toolbar" aria-label="Editing tools">
 <button data-t="select"><i>↖</i>Select</button>
@@ -82,6 +86,16 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
 <button id="undo"><i>↶</i>Undo</button>
 </div>
 <div class="stage">
+<div id="clbar" hidden>
+<strong>Smart clean</strong>
+<label><input type="checkbox" id="kb" checked>Blue pen</label>
+<label><input type="checkbox" id="kp" checked>Pencil</label>
+<label><input type="checkbox" id="kk" checked>Black pen in handwritten areas</label>
+<label><input type="checkbox" id="kc">Other colors</label>
+<label><input type="checkbox" id="ka">All other black ink</label>
+<label>Strength <input type="range" id="sth" min="40" max="90" value="68"></label>
+<button class="p" id="sap">Remove</button><button id="scn">Cancel</button>
+</div>
 <div class="ctx" data-for="text" hidden>
 <label><input type="checkbox" id="fit">Fit text to box width</label>
 <input type="text" id="fnd" placeholder="Find"><input type="text" id="rep" placeholder="Replace with"><button id="all">Replace all</button>
@@ -111,7 +125,7 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
 <label title="Text thickness">Weight<input type="range" id="wt" min="0" max="12" value="0"></label>
 <select id="fam" title="Font" aria-label="Font"></select>
 <input type="color" id="tc" value="#000000" title="Text color" aria-label="Text color">
-<button id="ptr" title="Transparent background" aria-label="Transparent background">◩</button>
+<button id="ptr" title="Keep what is under the text (do not erase the old text)" aria-label="Keep background and old text">◩</button>
 <button id="plnk" title="Link" aria-label="Link">Link</button>
 <button id="pmv" title="Drag to move" aria-label="Move">✥</button>
 <button id="pdup" title="Duplicate" aria-label="Duplicate">⧉</button>
@@ -126,6 +140,18 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
 <button id="idel" title="Delete image" aria-label="Delete image">✕</button>
 <button id="iok" title="Place image on page" aria-label="Place image on page">✓</button></div></div></div>
 </div>
+<dialog id="cl"><p><strong>Clean copy</strong></p>
+<div class="cl-col">
+<label><input type="radio" name="cm" value="c" checked> Smart clean with preview (best for worksheets)</label>
+<label><input type="radio" name="cm" value="a"> Remove handwriting, keep the rest of the page</label>
+<label><input type="radio" name="cm" value="b"> Rebuild as a clean typed page (printed text only)</label>
+<label>Removal strength <input type="range" id="cth" min="40" max="90" value="68"></label>
+<small>Higher removes more. Lower keeps more.</small>
+<label><input type="checkbox" id="cblue" checked> Also remove blue pen ink (keep-layout mode)</label>
+<label><input type="checkbox" id="call"> Apply to all pages</label>
+<small>Edits you made on these pages are locked in first. Undo works for each page.</small>
+<div class="row"><button id="cx">Cancel</button><button class="p" id="cgo">Clean</button></div>
+</div></dialog>
 <dialog id="sg"><p>Sign with your finger or mouse</p><canvas id="sc" width="600" height="220"></canvas>
 <div class="row" style="margin-top:10px"><button id="supl">Upload image</button><button id="scl">Clear</button><button id="sx">Cancel</button><button class="p" id="sok">Use signature</button></div></dialog>
 <dialog id="ins"><p><strong>Insert page here</strong></p><div class="row">
@@ -184,11 +210,38 @@ function samp(src,w){
   a.sort((m,n)=>n[0]-m[0]);
   return [avg(a.slice(0,Math.ceil(a.length*.3))),avg(a.slice(-Math.ceil(a.length*.03)))];
 }
+const EC=new WeakMap();
+function erase(c,src,w){
+  const P=3,bx=Math.max(0,Math.floor(w.x0)-P),by=Math.max(0,Math.floor(w.y0)-P),bw=Math.min(src.width-bx,Math.ceil(w.x1-w.x0)+2*P+1),bh=Math.min(src.height-by,Math.ceil(w.y1-w.y0)+2*P+1);
+  if(bw<4||bh<4)return;
+  const key=[bx,by,bw,bh].join(),hit=EC.get(w);
+  if(hit&&hit.k===key){c.putImageData(hit.d,bx,by);return}
+  const x=src.getContext('2d'),X0=Math.max(0,bx-4),Y0=Math.max(0,by-4),X1=Math.min(src.width,bx+bw+4),Y1=Math.min(src.height,by+bh+4);
+  const g=x.getImageData(X0,Y0,X1-X0,Y1-Y0),G=g.data,GW=g.width,GH=g.height,ox=bx-X0,oy=by-Y0;
+  const px=(gx,gy)=>{gx=Math.max(0,Math.min(GW-1,gx));gy=Math.max(0,Math.min(GH-1,gy));const k=(gy*GW+gx)*4;return[G[k],G[k+1],G[k+2]]};
+  const med=a=>a.sort((u,v)=>u-v)[a.length>>1];
+  const edge=(gx,gy,dx,dy)=>{const q=[0,1,2].map(i=>px(gx+dx*i,gy+dy*i));return[0,1,2].map(ch=>med(q.map(v=>v[ch])))};
+  const out=x.getImageData(bx,by,bw,bh),D=out.data,est=new Float32Array(bw*bh*3),mask=new Uint8Array(bw*bh);
+  for(let j=0;j<bh;j++){
+    const L=edge(ox-1,oy+j,-1,0),R=edge(ox+bw,oy+j,1,0),tj=bh>1?j/(bh-1):0;
+    for(let i=0;i<bw;i++){
+      const T=edge(ox+i,oy-1,0,-1),B=edge(ox+i,oy+bh,0,1),ti=bw>1?i/(bw-1):0,n=j*bw+i;let dist=0;
+      for(let q=0;q<3;q++){const e=((L[q]+(R[q]-L[q])*ti)+(T[q]+(B[q]-T[q])*tj))/2;est[n*3+q]=e;dist+=Math.abs(D[n*4+q]-e)}
+      mask[n]=dist>60?1:0;
+    }
+  }
+  for(let j=0;j<bh;j++)for(let i=0;i<bw;i++){
+    let m=0;
+    for(let dj=-2;dj<=2&&!m;dj++)for(let di=-2;di<=2;di++){const a=i+di,b=j+dj;if(a>=0&&b>=0&&a<bw&&b<bh&&mask[b*bw+a]){m=1;break}}
+    if(m){const n=j*bw+i;D[n*4]=est[n*3];D[n*4+1]=est[n*3+1];D[n*4+2]=est[n*3+2]}
+  }
+  EC.set(w,{k:key,d:out});c.putImageData(out,bx,by);
+}
 function paintOn(c,src,w,t,s){
   s=s||readStyle(w);
   const bx=Math.round(w.x0),by=Math.round(w.y0),bw=Math.max(1,Math.round(w.x1-w.x0)),bh=Math.max(1,Math.round(w.y1-w.y0));
   const [bg,ink]=w.tr?['','']:samp(src,w);
-  if(!w.tr){c.fillStyle=bg;c.fillRect(bx-3,by-3,bw+6,bh+6)}
+  if(!w.tr)erase(c,src,w);
   c.fillStyle=s.col||(w.tr?'#111':ink);c.textBaseline='middle';c.font=fontStr(bh*s.sz/100,s);
   const tw=c.measureText(t).width,cy=by+bh/2,fit=s.fit&&tw>0;
   const wt=s.wt*bh*s.sz/10000;
@@ -221,6 +274,7 @@ function show(){
   view.width=p.cv.width;view.height=p.cv.height;vc.drawImage(p.cv,0,0);
   O(p).forEach(o=>{if(o!==im)drawObj(vc,p,o)});
   p.words.forEach(w=>{if(w.L&&w!==sel)paintOn(vc,p.cv,w,w.text,w.L)});
+  if(scl&&scl.over&&scl.p===p)vc.drawImage(scl.over,0,0);
   if(tool==='select'&&so){const B=bbox(so),h=hsize();vc.save();vc.setLineDash([6,4]);vc.lineWidth=2;vc.strokeStyle='#3d5afe';vc.strokeRect(B.x0,B.y0,B.x1-B.x0,B.y1-B.y0);vc.restore();vc.fillStyle='#3d5afe';[[B.x0,B.y0],[B.x1,B.y0],[B.x0,B.y1],[B.x1,B.y1]].forEach(([x,y])=>vc.fillRect(x-h/2,y-h/2,h,h))}
   const t=$('word').value.trim();
   if(tool==='text'){
@@ -273,15 +327,36 @@ document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(!pages.length
 $('prev').onclick=()=>{if(cur>0){cur--;sel=null;im=null;$('word').value='';show()}};
 $('next').onclick=()=>{if(cur<pages.length-1){cur++;sel=null;im=null;$('word').value='';show()}};
 
+function pdfWords(tc,vp){
+  const out=[],mc=document.createElement('canvas').getContext('2d');
+  tc.items.forEach(it=>{
+    if(!it.str||!it.str.trim())return;
+    const m=pdfjsLib.Util.transform(vp.transform,it.transform);
+    if(Math.abs(m[1])>.01||Math.abs(m[2])>.01)return;
+    const h=Math.hypot(m[2],m[3]),W=it.width*vp.scale,ff=(tc.styles[it.fontName]||{}).fontFamily||'sans-serif';
+    if(!(h>2&&W>0))return;
+    mc.font=h+'px '+(ff==='monospace'?'monospace':ff==='serif'?'serif':'sans-serif');
+    const k=W/(mc.measureText(it.str).width||1),re=/\S+/g;let r;
+    while((r=re.exec(it.str))){
+      const a=mc.measureText(it.str.slice(0,r.index)).width*k,b=mc.measureText(it.str.slice(0,r.index+r[0].length)).width*k;
+      out.push({text:r[0],x0:Math.round(m[4]+a),x1:Math.round(m[4]+b),y0:Math.round(m[5]-h*.9),y1:Math.round(m[5]+h*.22),ff,sz0:89});
+    }
+  });
+  return out;
+}
+function autoStyle(w){
+  $('fam').value={serif:'Tinos,serif','sans-serif':'Arimo,sans-serif',monospace:'Cousine,monospace'}[w.ff]||$('fam').value;
+  $('sz').value=w.sz0||95;
+}
 async function readPages(f){
   const out=[];
   if(f.type==='application/pdf'){
     const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
     for(let i=1;i<=pdf.numPages;i++){
-      const pg=await pdf.getPage(i),vp=pg.getViewport({scale:2}),cv=document.createElement('canvas');
+      const pg=await pdf.getPage(i),tc=await pg.getTextContent(),dig=tc.items.filter(t=>t.str&&t.str.trim()).length>=5,sc=dig?2.5:2,vp=pg.getViewport({scale:sc}),cv=document.createElement('canvas');
       cv.width=vp.width;cv.height=vp.height;
       await pg.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;
-      out.push({cv,words:[],s:2});st('Loaded page '+i+' of '+pdf.numPages);
+      out.push({cv,words:dig?pdfWords(tc,vp):[],s:sc,txt:dig});st('Loaded page '+i+' of '+pdf.numPages);
     }
   }else{
     const im=await createImageBitmap(f),cv=document.createElement('canvas');
@@ -291,7 +366,10 @@ async function readPages(f){
 }
 $('file').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;sel=null;st('Loading…');
-  try{pages=await readPages(f);cur=0;setTool('');st(pages.length+' page(s) loaded. Use Run OCR to read the text, or pick any tool.')}
+  try{pages=await readPages(f);cur=0;setTool('');
+    const nd=pages.filter(q=>q.txt).length;
+    if(nd){setTool('text');st(nd===pages.length?'This PDF already contains text. Tap any word to edit it, no OCR needed.':nd+' of '+pages.length+' pages contain text and are ready to edit. Use Run OCR for the scanned pages.')}
+    else st(pages.length+' page(s) loaded. Use Run OCR to read the text, or pick any tool.')}
   catch(err){st('Could not open that file: '+err.message)}
 };
 $('ocr').onclick=async()=>{
@@ -300,7 +378,7 @@ $('ocr').onclick=async()=>{
   try{
     const w=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st('OCR page '+(k+1)+' of '+pages.length+': '+Math.round(m.progress*100)+'%')}});
     for(k=0;k<pages.length;k++){
-      pages[k].cv=flat(pages[k]);pages[k].objs=[];const r=await w.recognize(pages[k].cv);
+      if(pages[k].txt)continue;pages[k].cv=flat(pages[k]);pages[k].objs=[];const r=await w.recognize(pages[k].cv);
       pages[k].words=r.data.words.filter(x=>x.text.trim()).map(x=>({text:x.text,x0:x.bbox.x0,y0:x.bbox.y0,x1:x.bbox.x1,y1:x.bbox.y1}));
     }
     await w.terminate();setTool('text');st('OCR done. '+HINT.text);
@@ -349,7 +427,7 @@ view.addEventListener('pointerup',e=>{
       p.words.push(w);sel=w;$('word').value='';show();$('word').focus();st('Type the text for this box, then tap Replace.');
     }else{
       const hit=p.words.filter(w=>b.x>=w.x0&&b.x<=w.x1&&b.y>=w.y0&&b.y<=w.y1).sort((m,n)=>(m.x1-m.x0)*(m.y1-m.y0)-(n.x1-n.x0)*(n.y1-n.y0))[0];
-      sel=hit||null;if(hit&&hit.L)loadStyle(hit);stFor=null;$('word').value=hit?hit.text:'';show();
+      sel=hit||null;if(hit&&hit.L)loadStyle(hit);else if(hit&&hit.ff)autoStyle(hit);stFor=null;$('word').value=hit?hit.text:'';show();
       if(hit)$('word').focus();else st('No word there. Run OCR, or drag on empty space to add a text box.');
     }
     return;
@@ -395,7 +473,7 @@ $('ptr').onclick=()=>{if(!sel)return;sel.tr=!sel.tr;stFor=sel;refresh()};
 $('pdel').onclick=()=>{
   const p=pages[cur];if(!sel)return;
   if(sel.L){snap(p);if(sel.o0){sel.text=sel.o0;delete sel.L;delete sel.o0}else p.words=p.words.filter(w=>w!==sel);sel=null;$('word').value='';show();return st('Your edit was removed.')}
-  if(sel.text){snap(p);const c=p.cv.getContext('2d');c.fillStyle=samp(p.cv,sel)[0];c.fillRect(sel.x0-3,sel.y0-3,sel.x1-sel.x0+6,sel.y1-sel.y0+6)}
+  if(sel.text){snap(p);const c=p.cv.getContext('2d');erase(c,p.cv,sel)}
   p.words=p.words.filter(w=>w!==sel);sel=null;$('word').value='';show();st('Deleted.');
 };
 $('pdup').onclick=()=>{
@@ -571,6 +649,151 @@ $('odup').onclick=()=>{
   setGeo(n,cloneGeo(n),(x,y)=>({x:x+30,y:y+30}));O(p).push(n);so=n;show();st('Duplicated. Drag it into place.');
 };
 $('oed').onclick=()=>{const p=pages[cur];if(!so||so.k!=='image'||!p)return;snap(p);im=so;so=null;setTool('image');show();st('Editing the image. Tap the check mark when you are done.')};
+function cleanPaper(cv){
+  const d=cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data,a=[];
+  for(let i=0;i<d.length;i+=148)a.push([d[i]+d[i+1]+d[i+2],d[i],d[i+1],d[i+2]]);
+  a.sort((m,n)=>n[0]-m[0]);const t=a.slice(0,Math.max(1,Math.ceil(a.length*.3)));
+  return[1,2,3].map(k=>Math.round(t.reduce((u,v)=>u+v[k],0)/t.length));
+}
+function cleanBlue(cv){
+  const x=cv.getContext('2d'),g=x.getImageData(0,0,cv.width,cv.height),D=g.data,P=cleanPaper(cv);
+  for(let i=0;i<D.length;i+=4){const r=D[i],e=D[i+1],b=D[i+2];if(b-r>28&&b-e>10&&r+e+b<640){D[i]=P[0];D[i+1]=P[1];D[i+2]=P[2]}}
+  x.putImageData(g,0,0);
+}
+function cleanRebuild(p,words){
+  const src=p.cv,c=document.createElement('canvas');c.width=src.width;c.height=src.height;
+  const x=c.getContext('2d');x.fillStyle='rgb('+cleanPaper(src)+')';x.fillRect(0,0,c.width,c.height);x.textBaseline='middle';
+  words.forEach(w=>{
+    const bw=Math.max(1,w.x1-w.x0),bh=Math.max(1,w.y1-w.y0),ink=samp(src,w)[1];
+    x.font=Math.round(bh*.85)+'px Arimo,Arial,sans-serif';const tw=x.measureText(w.text).width||1;
+    x.fillStyle=ink;x.save();x.translate(w.x0,0);x.scale(bw/tw,1);x.fillText(w.text,0,w.y0+bh/2);x.restore();
+  });
+  p.cv=c;
+}
+async function cleanPage(p,wk,mode,thr,blue){
+  snap(p);p.cv=flat(p);p.objs=[];p.txt=false;
+  const r=await wk.recognize(p.cv),all=r.data.words.filter(x=>x.text.trim()).map(x=>({text:x.text,conf:x.confidence,x0:x.bbox.x0,y0:x.bbox.y0,x1:x.bbox.x1,y1:x.bbox.y1}));
+  const keep=all.filter(w=>w.conf>=thr),hand=all.filter(w=>w.conf<thr);
+  if(mode==='b'){try{await document.fonts.load('20px Arimo')}catch(e){}cleanRebuild(p,keep)}
+  else{const c=p.cv.getContext('2d');hand.forEach(w=>erase(c,p.cv,w));if(blue)cleanBlue(p.cv)}
+  p.words=keep.map(({text,x0,y0,x1,y1})=>({text,x0,y0,x1,y1}));
+  return hand.length;
+}
+$('clean').onclick=()=>{if(!pages.length)return st('Open a file first.');setTool('');$('cl').showModal()};
+$('cx').onclick=()=>$('cl').close();
+$('cgo').onclick=async()=>{
+  const mode=document.querySelector('input[name=cm]:checked').value,thr=+$('cth').value,blue=$('cblue').checked,list=$('call').checked?pages.slice():[pages[cur]];
+  $('cl').close();if(mode==='c')return startSmart();let wk,n=0;
+  try{
+    wk=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st('Reading the page… '+Math.round(m.progress*100)+'%')}});
+    for(let i=0;i<list.length;i++){st('Cleaning page '+(i+1)+' of '+list.length+'…');n+=await cleanPage(list[i],wk,mode,thr,blue)}
+    await wk.terminate();sel=null;so=null;show();
+    st('Done. '+n+' handwritten word(s) removed. Use Undo if too much was removed, or change the removal strength and try again.');
+  }catch(err){st('Clean copy failed: '+err.message+'. Open this app from a hosted link and check your internet connection.')}
+};
+// SMART-START
+function dil(m,W,H,r){
+  const t=new Uint8Array(m.length),o=new Uint8Array(m.length),P=new Int32Array(Math.max(W,H)+1);
+  for(let y=0;y<H;y++){const b=y*W;for(let x=0;x<W;x++)P[x+1]=P[x]+(m[b+x]?1:0);for(let x=0;x<W;x++)if(P[Math.min(W,x+r+1)]-P[Math.max(0,x-r)])t[b+x]=1}
+  for(let x=0;x<W;x++){for(let y=0;y<H;y++)P[y+1]=P[y]+t[y*W+x];for(let y=0;y<H;y++)if(P[Math.min(H,y+r+1)]-P[Math.max(0,y-r)])o[y*W+x]=1}
+  return o;
+}
+function lineMask(kind,W,H){
+  const L=new Uint8Array(W*H),minH=Math.max(60,(W*.05)|0),minV=Math.max(60,(H*.04)|0);
+  const run=(len,idx,min)=>{
+    let s=-1,last=-1,gap=0;
+    for(let t=0;t<=len;t++){
+      const on=t<len&&kind[idx(t)]>=3;
+      if(on){if(s<0)s=t;last=t;gap=0}
+      else if(s>=0&&(t===len||++gap>2)){if(last-s+1>=min)for(let q=s;q<=last;q++)L[idx(q)]=1;s=-1;gap=0}
+    }
+  };
+  for(let y=0;y<H;y++)run(W,x=>y*W+x,minH);
+  for(let x=0;x<W;x++)run(H,y=>y*W+x,minV);
+  return dil(L,W,H,1);
+}
+function smartAnalyze(cv){
+  const W=cv.width,H=cv.height,d=cv.getContext('2d').getImageData(0,0,W,H).data,n=W*H,kind=new Uint8Array(n),dark=new Uint8Array(n),P=cleanPaper(cv),Lp=P[0]*.3+P[1]*.59+P[2]*.11;
+  for(let i=0,k=0;i<n;i++,k+=4){
+    const r=d[k],g=d[k+1],b=d[k+2],sat=Math.max(r,g,b)-Math.min(r,g,b),lum=r*.3+g*.59+b*.11;
+    if(Lp-lum<28&&sat<45)continue;
+    if(b-r>28&&b-g>10&&lum<185)kind[i]=1;
+    else if(sat>60)kind[i]=2;
+    else if(lum<75){kind[i]=4;dark[i]=1}
+    else kind[i]=3;
+  }
+  const near=dil(dark,W,H,2);
+  for(let i=0;i<n;i++)if(kind[i]===3&&near[i])kind[i]=5;
+  return{W,H,kind,line:lineMask(kind,W,H)};
+}
+function smartMask(sc,o){
+  const {W,H,kind,line,words}=sc,n=W*H,zone=new Uint8Array(n),prot=new Uint8Array(n),mk=new Uint8Array(n);
+  words.forEach(w=>{
+    const hand=w.conf<o.thr,t=hand?zone:prot,pad=hand?4:2;
+    for(let y=Math.max(0,w.y0-pad);y<Math.min(H,w.y1+pad);y++)t.fill(1,y*W+Math.max(0,w.x0-pad),y*W+Math.min(W,w.x1+pad));
+  });
+  for(let i=0;i<n;i++){
+    const k=kind[i];if(!k)continue;let m=0;
+    if(k===1)m=o.blue?1:0;
+    else if(k===2)m=o.color?1:0;
+    else if(!prot[i]&&!line[i]){
+      if(k===3)m=o.pencil||(o.black&&(zone[i]||o.all))?1:0;
+      else m=o.black&&(zone[i]||o.all)?1:0;
+    }
+    mk[i]=m;
+  }
+  const D=dil(mk,W,H,2),out=new Uint8Array(n);
+  for(let i=0;i<n;i++)out[i]=mk[i]||(D[i]&&!prot[i]&&!line[i])?1:0;
+  return out;
+}
+function smartFill(cv,sc){
+  const W=sc.W,H=sc.H,x=cv.getContext('2d'),g=x.getImageData(0,0,W,H),D=g.data,C=32,cw=Math.ceil(W/C),ch=Math.ceil(H/C),S=new Float32Array(cw*ch*4),P=cleanPaper(cv),m=sc.mask,kd=sc.kind;
+  for(let y=0;y<H;y++){
+    const cr=((y/C)|0)*cw;
+    for(let xx=0;xx<W;xx++){const i=y*W+xx;if(kd[i]||m[i])continue;const c=(cr+((xx/C)|0))*4,k=i*4;S[c]+=D[k];S[c+1]+=D[k+1];S[c+2]+=D[k+2];S[c+3]++}
+  }
+  const col=(cx,cy)=>{
+    let r=0,g2=0,b=0,n=0;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const a=cx+dx,e=cy+dy;if(a<0||e<0||a>=cw||e>=ch)continue;const c=(e*cw+a)*4;r+=S[c];g2+=S[c+1];b+=S[c+2];n+=S[c+3]}
+    return n>20?[r/n,g2/n,b/n]:P;
+  },cache=new Map();
+  for(let y=0;y<H;y++)for(let xx=0;xx<W;xx++){
+    const i=y*W+xx;if(!m[i])continue;
+    const cx=(xx/C)|0,cy=(y/C)|0,key=cy*cw+cx;let c=cache.get(key);if(!c){c=col(cx,cy);cache.set(key,c)}
+    const k=i*4;D[k]=c[0];D[k+1]=c[1];D[k+2]=c[2];
+  }
+  x.putImageData(g,0,0);
+}
+// SMART-END
+let scl=null,scT=0;
+async function startSmart(){
+  const p=pages[cur];if(!p)return;
+  try{
+    st('Preparing the page…');snap(p);p.cv=flat(p);p.objs=[];p.txt=false;
+    const wk=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st('Reading printed text… '+Math.round(m.progress*100)+'%')}});
+    const r=await wk.recognize(p.cv);await wk.terminate();
+    const words=r.data.words.filter(x=>x.text.trim()).map(x=>({text:x.text,conf:x.confidence,x0:x.bbox.x0,y0:x.bbox.y0,x1:x.bbox.x1,y1:x.bbox.y1}));
+    st('Analyzing the ink…');await new Promise(f=>setTimeout(f,30));
+    scl={p,words,...smartAnalyze(p.cv)};$('clbar').hidden=false;smartPreview();
+  }catch(err){st('Smart clean failed: '+err.message+'. Open this app from a hosted link and check your internet connection.')}
+}
+function smartPreview(){
+  if(!scl)return;
+  const o={thr:+$('sth').value,blue:$('kb').checked,pencil:$('kp').checked,black:$('kk').checked,color:$('kc').checked,all:$('ka').checked};
+  scl.o=o;scl.mask=smartMask(scl,o);
+  const c=document.createElement('canvas');c.width=scl.W;c.height=scl.H;
+  const x=c.getContext('2d'),g=x.createImageData(scl.W,scl.H);let cnt=0;
+  for(let i=0;i<scl.mask.length;i++)if(scl.mask[i]){const k=i*4;g.data[k]=235;g.data[k+1]=40;g.data[k+2]=60;g.data[k+3]=170;cnt++}
+  x.putImageData(g,0,0);scl.over=c;show();
+  st(cnt?'Red shows what will be removed. Change the options below until it looks right, then tap Remove.':'Nothing is marked. Try a higher strength or tick more ink types.');
+}
+['kb','kp','kk','kc','ka','sth'].forEach(id=>$(id).addEventListener('input',()=>{clearTimeout(scT);scT=setTimeout(smartPreview,250)}));
+$('sap').onclick=()=>{
+  if(!scl)return;const p=scl.p;smartFill(p.cv,scl);
+  p.words=scl.words.filter(w=>w.conf>=scl.o.thr).map(({text,x0,y0,x1,y1})=>({text,x0,y0,x1,y1}));
+  scl=null;$('clbar').hidden=true;show();st('Done. Use Undo if it removed too much, or Select and Whiteout to tidy what is left.');
+};
+$('scn').onclick=()=>{if(!scl)return;scl=null;$('clbar').hidden=true;$('undo').click();st('Cancelled. The page is back as it was.')};
 let zoom=1;
 function setZoom(z){zoom=Math.min(3,Math.max(.5,z));view.style.width=zoom*100+'%';show();st('Zoom '+Math.round(zoom*100)+'%. Switch off the active tool to scroll a zoomed page by touch.')}
 $('zin').onclick=()=>setZoom(zoom+.25);$('zout').onclick=()=>setZoom(zoom-.25);
@@ -582,7 +805,7 @@ $('pdelpg').onclick=()=>{
 };
 function rotate(dir){
   const p=pages[cur];if(!p)return;
-  p.cv=flat(p);p.objs=[];const o=p.cv,n=document.createElement('canvas');n.width=o.height;n.height=o.width;
+  p.cv=flat(p);p.objs=[];p.txt=false;const o=p.cv,n=document.createElement('canvas');n.width=o.height;n.height=o.width;
   const c=n.getContext('2d');c.translate(n.width/2,n.height/2);c.rotate(dir*Math.PI/2);c.drawImage(o,-o.width/2,-o.height/2);
   p.cv=n;p.words=[];p.u=[];sel=null;$('word').value='';show();
   st('Page rotated. Run OCR again to refresh text recognition for it.');
