@@ -69,6 +69,7 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
 #cl label{display:flex;gap:8px;align-items:center}#cl small{color:var(--mut)}
 #clbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 12px;background:var(--card);border:1px solid var(--bd);border-radius:var(--r);box-shadow:var(--sh)}
 #clbar[hidden]{display:none}#clbar label{display:flex;gap:6px;align-items:center;color:var(--mut);font-size:.9rem}
+#clbar small{flex:1 1 100%;color:var(--mut)}
 </style></head><body><main>
 <header>
 <div class="brand"><span class="logo" aria-hidden="true">SE</span><h1>Scan Editor<small>Free and private. Everything stays in your browser.</small></h1></div>
@@ -88,9 +89,11 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
 <div class="stage">
 <div id="clbar" hidden>
 <strong>Smart clean</strong>
+<button class="p" id="sar">Draw areas</button><button id="sua">Undo area</button><button id="sca">Clear areas</button>
+<small id="sh">Tap Draw areas, then drag a box over each piece of handwriting. Printed text and lines outside the boxes stay.</small>
 <label><input type="checkbox" id="kb" checked>Blue pen</label>
-<label><input type="checkbox" id="kp" checked>Pencil</label>
-<label><input type="checkbox" id="kk" checked>Black pen in handwritten areas</label>
+<label><input type="checkbox" id="kp">Pencil (auto)</label>
+<label><input type="checkbox" id="kk">Black pen (auto, experimental)</label>
 <label><input type="checkbox" id="kc">Other colors</label>
 <label><input type="checkbox" id="ka">All other black ink</label>
 <label>Strength <input type="range" id="sth" min="40" max="90" value="68"></label>
@@ -275,6 +278,7 @@ function show(){
   O(p).forEach(o=>{if(o!==im)drawObj(vc,p,o)});
   p.words.forEach(w=>{if(w.L&&w!==sel)paintOn(vc,p.cv,w,w.text,w.L)});
   if(scl&&scl.over&&scl.p===p)vc.drawImage(scl.over,0,0);
+  if(scl&&scl.p===p){vc.save();vc.lineWidth=3;vc.setLineDash([10,6]);vc.strokeStyle='#d4351c';(scl.areas||[]).forEach(a=>vc.strokeRect(a.x0,a.y0,a.x1-a.x0,a.y1-a.y0));if(adrag)vc.strokeRect(Math.min(adrag.a.x,adrag.b.x),Math.min(adrag.a.y,adrag.b.y),Math.abs(adrag.a.x-adrag.b.x),Math.abs(adrag.a.y-adrag.b.y));vc.restore()}
   if(tool==='select'&&so){const B=bbox(so),h=hsize();vc.save();vc.setLineDash([6,4]);vc.lineWidth=2;vc.strokeStyle='#3d5afe';vc.strokeRect(B.x0,B.y0,B.x1-B.x0,B.y1-B.y0);vc.restore();vc.fillStyle='#3d5afe';[[B.x0,B.y0],[B.x1,B.y0],[B.x0,B.y1],[B.x1,B.y1]].forEach(([x,y])=>vc.fillRect(x-h/2,y-h/2,h,h))}
   const t=$('word').value.trim();
   if(tool==='text'){
@@ -386,7 +390,7 @@ $('ocr').onclick=async()=>{
 };
 
 view.addEventListener('pointerdown',e=>{
-  if(!tool)return;if(tool==='select')return selDown(e);const q=pt(e);
+  if(!tool)return;if(tool==='select')return selDown(e);if(tool==='areas')return;const q=pt(e);
   const t=tool==='text'?sel:tool==='image'&&im?(im.crop||im):null;
   if(t){
     const h=hsize(),i=corners(t).findIndex(([x,y])=>Math.hypot(x-q.x,y-q.y)<h*1.5);
@@ -732,8 +736,11 @@ function smartMask(sc,o){
     const hand=w.conf<o.thr,t=hand?zone:prot,pad=hand?4:2;
     for(let y=Math.max(0,w.y0-pad);y<Math.min(H,w.y1+pad);y++)t.fill(1,y*W+Math.max(0,w.x0-pad),y*W+Math.min(W,w.x1+pad));
   });
+  const area=new Uint8Array(n);
+  (sc.areas||[]).forEach(a=>{for(let y=Math.max(0,a.y0);y<Math.min(H,a.y1);y++)area.fill(1,y*W+Math.max(0,a.x0),y*W+Math.min(W,a.x1))});
   for(let i=0;i<n;i++){
     const k=kind[i];if(!k)continue;let m=0;
+    if(area[i]){mk[i]=line[i]?0:1;continue}
     if(k===1)m=o.blue?1:0;
     else if(k===2)m=o.color?1:0;
     else if(!prot[i]&&!line[i]){
@@ -743,7 +750,7 @@ function smartMask(sc,o){
     mk[i]=m;
   }
   const D=dil(mk,W,H,2),out=new Uint8Array(n);
-  for(let i=0;i<n;i++)out[i]=mk[i]||(D[i]&&!prot[i]&&!line[i])?1:0;
+  for(let i=0;i<n;i++)out[i]=mk[i]||(D[i]&&!line[i]&&(!prot[i]||area[i]))?1:0;
   return out;
 }
 function smartFill(cv,sc){
@@ -774,7 +781,7 @@ async function startSmart(){
     const r=await wk.recognize(p.cv);await wk.terminate();
     const words=r.data.words.filter(x=>x.text.trim()).map(x=>({text:x.text,conf:x.confidence,x0:x.bbox.x0,y0:x.bbox.y0,x1:x.bbox.x1,y1:x.bbox.y1}));
     st('Analyzing the ink…');await new Promise(f=>setTimeout(f,30));
-    scl={p,words,...smartAnalyze(p.cv)};$('clbar').hidden=false;smartPreview();
+    scl={p,words,areas:[],...smartAnalyze(p.cv)};$('clbar').hidden=false;smartPreview();
   }catch(err){st('Smart clean failed: '+err.message+'. Open this app from a hosted link and check your internet connection.')}
 }
 function smartPreview(){
@@ -785,15 +792,30 @@ function smartPreview(){
   const x=c.getContext('2d'),g=x.createImageData(scl.W,scl.H);let cnt=0;
   for(let i=0;i<scl.mask.length;i++)if(scl.mask[i]){const k=i*4;g.data[k]=235;g.data[k+1]=40;g.data[k+2]=60;g.data[k+3]=170;cnt++}
   x.putImageData(g,0,0);scl.over=c;show();
-  st(cnt?'Red shows what will be removed. Change the options below until it looks right, then tap Remove.':'Nothing is marked. Try a higher strength or tick more ink types.');
+  st(cnt?'Red shows what will be removed. Tap Draw areas and box any handwriting that is not marked, then tap Remove.':'Nothing is marked yet. Tap Draw areas and drag a box over each piece of handwriting.');
 }
 ['kb','kp','kk','kc','ka','sth'].forEach(id=>$(id).addEventListener('input',()=>{clearTimeout(scT);scT=setTimeout(smartPreview,250)}));
+let adrag=null;
+view.addEventListener('pointerdown',e=>{if(tool!=='areas'||!scl)return;adrag={a:pt(e),b:pt(e)};view.setPointerCapture(e.pointerId);e.preventDefault()});
+view.addEventListener('pointermove',e=>{if(!adrag)return;adrag.b=pt(e);show()});
+view.addEventListener('pointerup',e=>{
+  if(!adrag)return;const d=adrag;adrag=null;d.b=pt(e);
+  const a={x0:Math.round(Math.min(d.a.x,d.b.x)),y0:Math.round(Math.min(d.a.y,d.b.y)),x1:Math.round(Math.max(d.a.x,d.b.x)),y1:Math.round(Math.max(d.a.y,d.b.y))};
+  if(scl&&a.x1-a.x0>8&&a.y1-a.y0>8){scl.areas.push(a);smartPreview()}else show();
+});
+view.addEventListener('pointercancel',()=>{adrag=null;show()});
+$('sar').onclick=()=>{
+  if(!scl)return;const on=tool!=='areas';setTool(on?'areas':'');
+  $('sar').textContent=on?'Done drawing':'Draw areas';st(on?'Drag a box over each piece of handwriting. The red preview updates after each box.':'Drawing finished.');
+};
+$('sua').onclick=()=>{if(scl&&scl.areas.length){scl.areas.pop();smartPreview()}};
+$('sca').onclick=()=>{if(scl){scl.areas=[];smartPreview()}};
 $('sap').onclick=()=>{
   if(!scl)return;const p=scl.p;smartFill(p.cv,scl);
   p.words=scl.words.filter(w=>w.conf>=scl.o.thr).map(({text,x0,y0,x1,y1})=>({text,x0,y0,x1,y1}));
-  scl=null;$('clbar').hidden=true;show();st('Done. Use Undo if it removed too much, or Select and Whiteout to tidy what is left.');
+  scl=null;$('clbar').hidden=true;if(tool==='areas')setTool('');show();st('Done. Use Undo if it removed too much, or Select and Whiteout to tidy what is left.');
 };
-$('scn').onclick=()=>{if(!scl)return;scl=null;$('clbar').hidden=true;$('undo').click();st('Cancelled. The page is back as it was.')};
+$('scn').onclick=()=>{if(!scl)return;scl=null;$('clbar').hidden=true;if(tool==='areas')setTool('');$('undo').click();st('Cancelled. The page is back as it was.')};
 let zoom=1;
 function setZoom(z){zoom=Math.min(3,Math.max(.5,z));view.style.width=zoom*100+'%';show();st('Zoom '+Math.round(zoom*100)+'%. Switch off the active tool to scroll a zoomed page by touch.')}
 $('zin').onclick=()=>setZoom(zoom+.25);$('zout').onclick=()=>setZoom(zoom-.25);
