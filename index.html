@@ -97,7 +97,7 @@ dialog::backdrop{background:rgba(10,14,25,.5);backdrop-filter:blur(3px)}dialog p
 <label><input type="checkbox" id="kc">Other colors</label>
 <label><input type="checkbox" id="ka">All other black ink</label>
 <label>Strength <input type="range" id="sth" min="40" max="90" value="68"></label>
-<button class="p" id="sap">Remove</button><button id="scn">Cancel</button>
+<button class="p" id="sap">Remove</button><button id="sdn">Done</button><button id="scn">Cancel</button>
 </div>
 <div class="ctx" data-for="text" hidden>
 <label><input type="checkbox" id="fit">Fit text to box width</label>
@@ -277,6 +277,7 @@ function show(){
   view.width=p.cv.width;view.height=p.cv.height;vc.drawImage(p.cv,0,0);
   O(p).forEach(o=>{if(o!==im)drawObj(vc,p,o)});
   p.words.forEach(w=>{if(w.L&&w!==sel)paintOn(vc,p.cv,w,w.text,w.L)});
+  $('sar').textContent=tool==='areas'?'Done drawing':'Draw areas';
   if(scl&&scl.over&&scl.p===p)vc.drawImage(scl.over,0,0);
   if(scl&&scl.p===p){vc.save();vc.lineWidth=3;vc.setLineDash([10,6]);vc.strokeStyle='#d4351c';(scl.areas||[]).forEach(a=>vc.strokeRect(a.x0,a.y0,a.x1-a.x0,a.y1-a.y0));if(adrag)vc.strokeRect(Math.min(adrag.a.x,adrag.b.x),Math.min(adrag.a.y,adrag.b.y),Math.abs(adrag.a.x-adrag.b.x),Math.abs(adrag.a.y-adrag.b.y));vc.restore()}
   if(tool==='select'&&so){const B=bbox(so),h=hsize();vc.save();vc.setLineDash([6,4]);vc.lineWidth=2;vc.strokeStyle='#3d5afe';vc.strokeRect(B.x0,B.y0,B.x1-B.x0,B.y1-B.y0);vc.restore();vc.fillStyle='#3d5afe';[[B.x0,B.y0],[B.x1,B.y0],[B.x0,B.y1],[B.x1,B.y1]].forEach(([x,y])=>vc.fillRect(x-h/2,y-h/2,h,h))}
@@ -810,12 +811,22 @@ $('sar').onclick=()=>{
 };
 $('sua').onclick=()=>{if(scl&&scl.areas.length){scl.areas.pop();smartPreview()}};
 $('sca').onclick=()=>{if(scl){scl.areas=[];smartPreview()}};
-$('sap').onclick=()=>{
-  if(!scl)return;const p=scl.p;smartFill(p.cv,scl);
-  p.words=scl.words.filter(w=>w.conf>=scl.o.thr).map(({text,x0,y0,x1,y1})=>({text,x0,y0,x1,y1}));
-  scl=null;$('clbar').hidden=true;if(tool==='areas')setTool('');show();st('Done. Use Undo if it removed too much, or Select and Whiteout to tidy what is left.');
+$('sap').onclick=async()=>{
+  if(!scl)return;const p=scl.p;
+  try{
+    snap(p);smartFill(p.cv,scl);
+    p.words=scl.words.filter(w=>w.conf>=scl.o.thr).map(({text,x0,y0,x1,y1})=>({text,x0,y0,x1,y1}));
+    scl.passes=(scl.passes||0)+1;scl.areas=[];scl.over=null;show();
+    st('Removed. Getting ready for another pass…');await new Promise(f=>setTimeout(f,30));
+    Object.assign(scl,smartAnalyze(p.cv));smartPreview();
+    st('Removed. Draw more areas to clean further, tap Undo to step back, or tap Done to finish.');
+  }catch(err){st('Could not apply: '+err.message)}
 };
-$('scn').onclick=()=>{if(!scl)return;scl=null;$('clbar').hidden=true;if(tool==='areas')setTool('');$('undo').click();st('Cancelled. The page is back as it was.')};
+$('sdn').onclick=()=>{if(!scl)return;scl=null;$('clbar').hidden=true;if(tool==='areas')setTool('');show();st('Done. Use Undo if it removed too much, or Select and Whiteout to tidy what is left.')};
+$('scn').onclick=()=>{
+  if(!scl)return;const n=(scl.passes||0)+1;scl=null;$('clbar').hidden=true;if(tool==='areas')setTool('');
+  for(let i=0;i<n;i++)$('undo').click();show();st('Cancelled. The page is back as it was.');
+};
 let zoom=1;
 function setZoom(z){zoom=Math.min(3,Math.max(.5,z));view.style.width=zoom*100+'%';show();st('Zoom '+Math.round(zoom*100)+'%. Switch off the active tool to scroll a zoomed page by touch.')}
 $('zin').onclick=()=>setZoom(zoom+.25);$('zout').onclick=()=>setZoom(zoom-.25);
